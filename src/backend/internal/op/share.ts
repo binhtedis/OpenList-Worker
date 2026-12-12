@@ -1,4 +1,5 @@
-import { getDb, saveDb } from "../model/db"
+import { getDb, saveDb, resolvePath } from "../model/db"
+import { getItem } from "./storage"
 
 /**
  * Share path resolution for /@s/{shareId}/... (frontend browsing)
@@ -102,9 +103,89 @@ export async function resolveShare(
 
   // Single-file share: one file has no sub-paths, so trailing segments are
   // always suspicious — reject instead of concatenating them.
+  // Resolve a single shared file or folder.
   if (share.files.length === 1) {
-    if (rest.length > 0) return { ok: false, error: "path not found in share" }
-    return { ok: true, share, realPath: normalize(share.files[0]) }
+    const root = normalize(share.files[0])
+
+    if (rest.length === 0) {
+      return { ok: true, share, realPath: root }
+    }
+
+    const denied = {
+      ok: false,
+      error: "path not found in share"
+    }
+
+    // Reject ambiguous or unsafe paths.
+    const unsafe = /[%\\\x00-\x1F]|\.\.\./
+
+    if (
+      root === "/" ||
+      unsafe.test(root) ||
+      unsafe.test(reqPath) ||
+      reqPath.split("/").some(
+        s => s === "." || s === ".."
+      )
+    ) {
+      return denied
+    }
+
+    const target = normalize(
+      [root, ...rest].join("/")
+    )
+
+    // Never leave the shared folder.
+    if (
+      !target.startsWith(root + "/") ||
+      !withinShare(target)
+    ) {
+      return denied
+    }
+
+    try {
+      const source = await resolvePath(root, envCtx)
+      const child = await resolvePath(target, envCtx)
+
+      // Restrict this fix to the same OneDrive storage.
+      if (
+        source.isVirtual ||
+        child.isVirtual ||
+        !source.storage ||
+        !child.storage ||
+        String(source.storage.driver).toLowerCase()
+          !== "onedrive" ||
+        source.storage.id !== child.storage.id ||
+        source.cleanPath !== root ||
+        child.cleanPath !== target ||
+        !source.physical ||
+        !child.physical ||
+        unsafe.test(source.physical) ||
+        unsafe.test(child.physical) ||
+        !child.physical.startsWith(
+          source.physical.replace(/\/+$/, "") + "/"
+        )
+      ) {
+        return denied
+      }
+
+      const result = await getItem(root, {
+        env: envCtx
+      })
+
+      // A shared file cannot have child paths.
+      if (result.item.is_dir !== true) {
+        return denied
+      }
+
+      return {
+        ok: true,
+        share,
+        realPath: target
+      }
+
+    } catch {
+      return denied
+    }
   }
 
   // Multi-file share, sub-path: match by basename
