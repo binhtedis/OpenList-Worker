@@ -1,4 +1,4 @@
-/* GEOCONS: native OneDrive Office navigation, no theme changes. */
+/* GEOCONS Office Web v4: direct authorized lookup, new tab, no theme changes. */
 (() => {
   'use strict';
   if (window.__geoconsOfficeWeb) return;
@@ -15,12 +15,20 @@
       return u.pathname === '/api/fs/get' ? 'get' : u.pathname === '/api/fs/list' ? 'list' : '';
     } catch { return false; }
   }
-  function requestPath(body) {
+  // API JSON paths are already decoded; do not decode literal percent signs.
+  function requestContext(body, headers, credentials) {
     try {
-      const p = JSON.parse(body).path;
-      return typeof p === 'string' && p.startsWith('/') ? path(p) : '';
-    } catch { return ''; }
+      const json = JSON.parse(body);
+      if (typeof json.path !== 'string' || !json.path.startsWith('/')) return null;
+      return {
+        rawPath: json.path.replace(/\/+$/, '') || '/',
+        password: typeof json.password === 'string' ? json.password : '',
+        headers: new Headers(headers),
+        credentials: credentials || 'same-origin'
+      };
+    } catch { return null; }
   }
+  const pathKey = p => p.normalize('NFC').replace(/\/+$/, '') || '/';
   function nativeUrl(s) {
     try {
       const u = new URL(s);
@@ -40,29 +48,75 @@
   function childPath(base, child) {
     return child.slice(0, child.lastIndexOf('/')) === (base === '/' ? '' : base);
   }
-  function recordList(payload, reqPath) {
-    if (payload?.code !== 200 || !reqPath || !Array.isArray(payload.data?.content)) return;
-    const names = new Set(payload.data.content.filter(i => i && i.is_dir === false && ext.test(i.name || '') && !i.name.includes('/')).map(i => i.name.normalize('NFC')));
-    listings.set(reqPath, names);
-    if (listings.size > 30) listings.delete(listings.keys().next().value);
+  function recordList(payload, ctx) {
+    if (payload?.code !== 200 || !ctx || !Array.isArray(payload.data?.content)) return;
+    const key = pathKey(ctx.rawPath);
+    const names = new Map();
+    for (const item of payload.data.content) {
+      if (item && item.is_dir === false && typeof item.name === 'string' && ext.test(item.name) && !item.name.includes('/') && !item.name.includes('\\')) {
+        names.set(item.name.normalize('NFC'), item.name);
+      }
+    }
+    // Keep only this directory's request context in memory. Never persist
+    // authorization, passwords or the resolved native URL in browser storage.
+    listings.clear();
+    listings.set(key, { names, ctx, time: Date.now() });
   }
+  function knownListing() {
+    const cur = path(location.pathname);
+    return listings.get(cur) || listings.get('/@s' + cur) || (cur.startsWith('/@s/') && listings.get(cur.slice(3)));
+  }
+  function knownFiles() { return knownListing()?.names; }
   function openFileTab(url) {
     try {
       const u = new URL(url, location.href);
       if (u.origin !== location.origin || restricted(path(u.pathname))) return false;
+      const listing = knownListing();
+      const name = listing?.names.get(path(u.pathname).split('/').pop());
+      if (!listing || !name) return false;
       u.searchParams.set(marker, '1');
-      // Same-origin file page runs the existing authenticated fs/get check.
-      // Do not use noopener in window.open: it returns null even on success.
+      const fallback = u.href;
+      // Open synchronously in the trusted click; only this new tab is navigated.
       const tab = window.open('about:blank', '_blank');
       if (!tab) return false;
-      try { tab.opener = null; tab.location.replace(u.href); }
+      try { tab.opener = null; }
       catch { try { tab.close(); } catch {} return false; }
+      const go = target => {
+        try { if (!tab.closed) tab.location.replace(target); }
+        catch { /* tab closed or navigation blocked by browser */ }
+      };
+      // A small, local status page avoids loading a second copy of the SPA.
+      try {
+        tab.document.title = 'OneDrive - GEOCONS';
+        const doc = tab.document;
+        const msg = doc.createElement('p');
+        msg.textContent = 'Đang mở tài liệu gốc trên OneDrive…';
+        msg.style.cssText = 'font:16px system-ui;color:#514329;padding:24px';
+        doc.body.appendChild(msg);
+      } catch {}
+      // If context is old or the fast request fails, use the proven file-page
+      // flow, which can ask for a password and handles non-OneDrive files.
+      if (typeof fetch0 !== 'function' || Date.now() - listing.time > 120000) { go(fallback); return true; }
+      const ctx = listing.ctx;
+      const filePath = (ctx.rawPath === '/' ? '' : ctx.rawPath) + '/' + name;
+      const headers = new Headers(ctx.headers);
+      headers.set('content-type', 'application/json');
+      headers.delete('content-length');
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      Promise.resolve().then(() => fetch0.call(window, '/api/fs/get', {
+        method: 'POST', headers, credentials: ctx.credentials,
+        body: JSON.stringify({ path: filePath, password: ctx.password }),
+        cache: 'no-store', redirect: 'error', signal: controller.signal
+      })).then(async res => {
+        if (!res.ok) return '';
+        const payload = await res.json();
+        const item = payload?.data;
+        if (payload?.code !== 200 || item?.is_dir !== false || item.name !== name) return '';
+        return nativeUrl(item.web_url);
+      }).then(target => go(target || fallback), () => go(fallback)).finally(() => clearTimeout(timer));
       return true;
     } catch { return false; }
-  }
-  function knownFiles() {
-    const cur = path(location.pathname);
-    return listings.get(cur) || listings.get('/@s' + cur) || (cur.startsWith('/@s/') && listings.get(cur.slice(3)));
   }
   document.addEventListener('click', e => {
     if (!e.isTrusted || e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
@@ -107,9 +161,9 @@
           if (u.origin === location.origin && childPath(current, pp) && names.has(pp.split('/').pop())) candidate = u;
         }
       } catch {}
-      const result = original.apply(this, arguments);
-      if (candidate) openFileTab(candidate);
-      return result;
+      // Do not change the folder tab if the new tab was successfully opened.
+      if (candidate && openFileTab(candidate)) return;
+      return original.apply(this, arguments);
     };
   }
   function offerNativeLink(target, current) {
@@ -142,7 +196,7 @@
     const current = path(location.pathname);
     if (new URLSearchParams(location.search).get('geocons_preview') === '1') return;
     if (!current || /^\/(?:@manage|@login|@init|@setup|api)(?:\/|$)/i.test(current)) return;
-    const same = current === reqPath || ('/@s' + current) === reqPath;
+    const same = samePath(current, pathKey(reqPath));
     if (!same || !ext.test(current)) return;
     if (new URLSearchParams(location.search).get(marker) === '1') {
       // Short GEOCONS share URLs render /@s/... in a same-origin iframe.
@@ -159,46 +213,63 @@
       offerNativeLink(target, current);
     }
   }
+  function authChange(value) {
+    try { const u = new URL(value, location.href); return u.origin === location.origin && /^\/api\/auth\//.test(u.pathname); } catch { return false; }
+  }
+  window.addEventListener('pagehide', () => listings.clear());
   const fetch0 = window.fetch;
   if (typeof fetch0 === 'function') {
     window.fetch = function(input, init) {
       const url = typeof input === 'string' || input instanceof URL ? String(input) : input?.url;
       const method = init?.method || input?.method;
       let p = null;
+      if (authChange(url)) listings.clear();
       const kind = apiKind(url, method);
       if (kind) {
         try {
-          p = typeof init?.body === 'string' ? Promise.resolve(requestPath(init.body)) :
-            input instanceof Request ? input.clone().text().then(requestPath).catch(() => '') : null;
+          const headers = init?.headers ?? input?.headers;
+          const credentials = init?.credentials ?? input?.credentials;
+          p = typeof init?.body === 'string' ? Promise.resolve(requestContext(init.body, headers, credentials)) :
+            input instanceof Request ? input.clone().text().then(body => requestContext(body, headers, credentials)).catch(() => null) : null;
         } catch { /* keep native request */ }
       }
       const result = fetch0.apply(this, arguments);
       if (p) result.then(res => {
         if (!res.ok) return;
-        try { Promise.all([p, res.clone().json()]).then(([rp, body]) => kind === 'list' ? recordList(body, rp) : handle(body, rp)).catch(() => {}); }
+        try { Promise.all([p, res.clone().json()]).then(([ctx, body]) => {
+          if (!ctx) return;
+          if (kind === 'list') recordList(body, ctx); else handle(body, ctx.rawPath);
+        }).catch(() => {}); }
         catch { /* keep OpenList preview */ }
       }).catch(() => {});
       return result;
     };
   }
-  // Axios and older frontend builds can use XMLHttpRequest instead of fetch.
+  // Axios / XMLHttpRequest: preserve the same headers and password as /fs/list.
   if (typeof XMLHttpRequest !== 'undefined') {
     const proto = XMLHttpRequest.prototype;
-    const open0 = proto.open, send0 = proto.send;
+    const open0 = proto.open, send0 = proto.send, header0 = proto.setRequestHeader;
     const pending = new WeakMap();
     proto.open = function(method, url) {
       const result = open0.apply(this, arguments);
-      pending.set(this, apiKind(url, method));
+      if (authChange(url)) listings.clear();
+      pending.set(this, { kind: apiKind(url, method), headers: new Headers() });
+      return result;
+    };
+    proto.setRequestHeader = function(name, value) {
+      const result = header0.apply(this, arguments);
+      const entry = pending.get(this);
+      if (entry?.kind) { try { entry.headers.append(name, value); } catch {} }
       return result;
     };
     proto.send = function(body) {
-      const kind = pending.get(this);
-      const rp = kind && requestPath(body);
-      if (rp) this.addEventListener('load', () => {
+      const entry = pending.get(this);
+      const ctx = entry?.kind && requestContext(body, entry.headers, this.withCredentials ? 'include' : 'same-origin');
+      if (ctx) this.addEventListener('load', () => {
         try {
           if (this.status < 200 || this.status >= 300) return;
           const json = this.responseType === 'json' ? this.response : JSON.parse(this.responseText);
-          if (kind === 'list') recordList(json, rp); else handle(json, rp);
+          if (entry.kind === 'list') recordList(json, ctx); else handle(json, ctx.rawPath);
         } catch { /* keep OpenList preview */ }
       }, { once: true });
       return send0.apply(this, arguments);
