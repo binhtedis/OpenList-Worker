@@ -630,16 +630,24 @@ fsRouter.post("/get", async (c) => {
 
       // Mapped to a real path — get with share-aware raw_url (/sd/{shareId}...)
       const shareId = reqPath.split("/").filter(Boolean)[1] || ""
+      const db = await getDb(c.env)
+      const sharePreview = (db.settings || []).find((s: any) => s.key === "share_preview")?.value
+      const previewAllowed = String(sharePreview ?? "true") === "true"
       const { item, provider } = await getItem(
         shareRes.realPath!,
         requestContext,
+        previewAllowed && body.office_fast === true,
       )
       const subPath = reqPath.replace(/^\/@s\/[^/]+/, "")
-      const db = await getDb(c.env)
-      const sharePreview = (db.settings || []).find((s: any) => s.key === "share_preview")?.value
-      const nativeOfficeUrl = String(sharePreview ?? "true") === "true"
-        ? getOfficeWebUrl(item)
-        : undefined
+      const nativeOfficeUrl = previewAllowed ? getOfficeWebUrl(item) : undefined
+      // Existing view link only. Never create a new OneDrive permission.
+      if (body.office_fast === true) {
+        c.header("Cache-Control", "no-store")
+        return c.json({ code: 200, message: "success", data: {
+          name: item.name, is_dir: item.is_dir, web_url: nativeOfficeUrl,
+          office_share_url: previewAllowed ? item.office_share_url : undefined,
+        } })
+      }
       return c.json({
         code: 200,
         message: "success",
@@ -675,6 +683,13 @@ fsRouter.post("/get", async (c) => {
     }
 
     const { item, provider, rawUrl } = await getItem(reqPath, requestContext)
+    if (body.office_fast === true) {
+      c.header("Cache-Control", "no-store")
+      return c.json({ code: 200, message: "success", data: {
+        name: item.name, is_dir: item.is_dir, web_url: getOfficeWebUrl(item),
+      } })
+    }
+
     // 与 /fs/list 同源逻辑，见上方注释
     const signPolicy = await getSignPolicy(c)
     const signNeeded = signPolicy.enabled || (await isEncryptPath(c, reqPath))

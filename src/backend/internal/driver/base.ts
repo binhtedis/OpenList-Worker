@@ -10,6 +10,8 @@ export interface FileItem {
   raw_url?: string
   /** Native browser URL, distinct from the download URL. */
   web_url?: string
+  /** Existing anonymous view link, only requested for authorized share navigation. */
+  office_share_url?: string
   /** Headers that must accompany the raw_url request (e.g. Cookie, Referer for cloud drives) */
   raw_url_headers?: Record<string, string>
   /** When the driver could not obtain a download link, the concrete reason (for better 404 reporting) */
@@ -147,7 +149,7 @@ export function calcFileType(name: string, isDir: boolean): number {
 export interface StorageDriver {
   init?(): Promise<void>
   list(virtualPath: string, physicalPath: string): Promise<FileItem[]>
-  get(virtualPath: string, physicalPath: string): Promise<FileItem>
+  get(virtualPath: string, physicalPath: string, officeShare?: boolean): Promise<FileItem>
   mkdir(virtualPath: string, physicalPath: string): Promise<void>
   rename(
     virtualPath: string,

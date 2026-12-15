@@ -1597,15 +1597,17 @@ async function resolveRawUrlPrefix(
 export async function getItem(
   virtualPath: string,
   requestContext?: StorageRequestContext,
+  officeShare = false,
 ): Promise<{ item: FileItem; provider: string; rawUrl: string }> {
   const resolved = await resolvePath(virtualPath, requestContext?.env)
-  return getItemResolved(resolved, virtualPath, requestContext)
+  return getItemResolved(resolved, virtualPath, requestContext, officeShare)
 }
 
 async function getItemResolved(
   resolved: Awaited<ReturnType<typeof resolvePath>>,
   virtualPath: string,
   requestContext?: StorageRequestContext,
+  officeShare = false,
 ): Promise<{ item: FileItem; provider: string; rawUrl: string }> {
   if (resolved.isVirtual) {
     const name = resolved.cleanPath.split("/").filter(Boolean).pop() || "root"
@@ -1645,7 +1647,7 @@ async function getItemResolved(
   const driver = await getDriver(driverName, resolved.storage)
   let item: FileItem
   try {
-    item = await driver.get(virtualPath, resolved.physical!)
+    item = await driver.get(virtualPath, resolved.physical!, officeShare)
   } finally {
     await flushPendingDriverState(
       driverName,

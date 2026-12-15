@@ -1,4 +1,4 @@
-/* GEOCONS Office Web v4: direct authorized lookup, new tab, no theme changes. */
+/* GEOCONS Office Web v5: direct authorized lookup + existing view links, new tab, no theme changes. */
 (() => {
   'use strict';
   if (window.__geoconsOfficeWeb) return;
@@ -41,6 +41,15 @@
     } catch { return ''; }
   }
   // Preserve the folder tab; open the file route during the user's click.
+  function sharedUrl(s) {
+    try {
+      const u = new URL(s);
+      if (u.protocol !== 'https:' || u.username || u.password || u.port) return '';
+      if (u.hostname !== 'onedrive.live.com' && u.hostname !== '1drv.ms' && !u.hostname.endsWith('.sharepoint.com')) return '';
+      if ([...u.searchParams.keys()].some(k => /^(access_token|refresh_token|id_token|client_secret|tempauth)$/i.test(k))) return '';
+      return u.href;
+    } catch { return ''; }
+  }
   const listings = new Map();
   const marker = 'geocons_office_tab';
   const restricted = p => /^\/(?:@manage|@login|@init|@setup|api)(?:\/|$)/i.test(p);
@@ -57,10 +66,10 @@
         names.set(item.name.normalize('NFC'), item.name);
       }
     }
-    // Keep only this directory's request context in memory. Never persist
+    // Keep a small set of directory contexts in memory. Never persist
     // authorization, passwords or the resolved native URL in browser storage.
-    listings.clear();
-    listings.set(key, { names, ctx, time: Date.now() });
+    listings.set(key, { names, ctx });
+    if (listings.size > 8) listings.delete(listings.keys().next().value);
   }
   function knownListing() {
     const cur = path(location.pathname);
@@ -74,7 +83,8 @@
       const listing = knownListing();
       const name = listing?.names.get(path(u.pathname).split('/').pop());
       if (!listing || !name) return false;
-      u.searchParams.set(marker, '1');
+      u.searchParams.delete(marker);
+      u.searchParams.set('geocons_preview', '1');
       const fallback = u.href;
       // Open synchronously in the trusted click; only this new tab is navigated.
       const tab = window.open('about:blank', '_blank');
@@ -94,27 +104,49 @@
         msg.style.cssText = 'font:16px system-ui;color:#514329;padding:24px';
         doc.body.appendChild(msg);
       } catch {}
-      // If context is old or the fast request fails, use the proven file-page
-      // flow, which can ask for a password and handles non-OneDrive files.
-      if (typeof fetch0 !== 'function' || Date.now() - listing.time > 120000) { go(fallback); return true; }
+      const showChoice = (message, native = '') => {
+        try {
+          if (tab.closed) return;
+          const doc = tab.document;
+          doc.body.textContent = '';
+          const p = doc.createElement('p'); p.textContent = message;
+          p.style.cssText = 'font:16px system-ui;color:#514329;padding:16px';
+          doc.body.appendChild(p);
+          const add = (href, title) => {
+            const a = doc.createElement('a'); a.href = href; a.textContent = title;
+            a.style.cssText = 'display:block;margin:16px;font:16px system-ui;color:#217346';
+            doc.body.appendChild(a);
+          };
+          if (native) add(native, 'Mở file gốc (đăng nhập Microsoft nếu cần)');
+          add(fallback, 'Xem bằng GEOCONS Cloud');
+        } catch {}
+      };
+      if (typeof fetch0 !== 'function') { showChoice('Không thể lấy đường dẫn OneDrive.'); return true; }
       const ctx = listing.ctx;
       const filePath = (ctx.rawPath === '/' ? '' : ctx.rawPath) + '/' + name;
       const headers = new Headers(ctx.headers);
       headers.set('content-type', 'application/json');
       headers.delete('content-length');
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 8000);
+      const timer = setTimeout(() => controller.abort(), 20000);
       Promise.resolve().then(() => fetch0.call(window, '/api/fs/get', {
         method: 'POST', headers, credentials: ctx.credentials,
-        body: JSON.stringify({ path: filePath, password: ctx.password }),
+        body: JSON.stringify({ path: filePath, password: ctx.password, office_fast: true }),
         cache: 'no-store', redirect: 'error', signal: controller.signal
       })).then(async res => {
-        if (!res.ok) return '';
+        if (!res.ok) return null;
         const payload = await res.json();
         const item = payload?.data;
-        if (payload?.code !== 200 || item?.is_dir !== false || item.name !== name) return '';
-        return nativeUrl(item.web_url);
-      }).then(target => go(target || fallback), () => go(fallback)).finally(() => clearTimeout(timer));
+        if (payload?.code !== 200 || item?.is_dir !== false || item.name !== name) return null;
+        return { native: nativeUrl(item.web_url), shared: sharedUrl(item.office_share_url) };
+      }).then(result => {
+        if (!result) { showChoice('Không lấy được thông tin tệp hoặc quyền truy cập.'); return; }
+        if (filePath.startsWith('/@s/')) {
+          if (result.shared) go(result.shared);
+          else showChoice('Chưa lấy được liên kết chỉ xem không cần đăng nhập từ OneDrive.', result.native);
+        } else if (result.native) go(result.native);
+        else showChoice('Tệp này chưa có đường dẫn Office gốc.');
+      }, () => showChoice('Không kết nối được để lấy đường dẫn OneDrive.')).finally(() => clearTimeout(timer));
       return true;
     } catch { return false; }
   }
@@ -131,7 +163,7 @@
     if (a && !a.hasAttribute('download')) {
       try {
         const u = new URL(a.href, location.href), pp = path(u.pathname);
-        if (u.origin === location.origin && childPath(current, pp) && names.has(pp.split('/').pop())) target = u;
+        if (u.origin === location.origin && (childPath(current, pp) || childPath('/@s' + current, pp) || (current.startsWith('/@s/') && childPath(current.slice(3), pp))) && names.has(pp.split('/').pop())) target = u;
       } catch {}
     }
     if (!target) {
@@ -158,7 +190,7 @@
       try {
         if (navigator.userActivation?.isActive && names?.size && url != null && !restricted(current)) {
           const u = new URL(url, location.href), pp = path(u.pathname);
-          if (u.origin === location.origin && childPath(current, pp) && names.has(pp.split('/').pop())) candidate = u;
+          if (u.origin === location.origin && (childPath(current, pp) || childPath('/@s' + current, pp) || (current.startsWith('/@s/') && childPath(current.slice(3), pp))) && names.has(pp.split('/').pop())) candidate = u;
         }
       } catch {}
       // Do not change the folder tab if the new tab was successfully opened.
@@ -198,20 +230,7 @@
     if (!current || /^\/(?:@manage|@login|@init|@setup|api)(?:\/|$)/i.test(current)) return;
     const same = samePath(current, pathKey(reqPath));
     if (!same || !ext.test(current)) return;
-    if (new URLSearchParams(location.search).get(marker) === '1') {
-      // Short GEOCONS share URLs render /@s/... in a same-origin iframe.
-      // Navigate the NEW browser tab itself, never the nested frame: Microsoft
-      // sign-in refuses to render in frames. Keep the source folder tab open.
-      try {
-        window.top.location.replace(target);
-      } catch {
-        offerNativeLink(target, current);
-      }
-    } else {
-      // No asynchronous popup: provide a real link if the browser blocked a tab,
-      // or if the Office page was opened directly rather than clicked in a list.
-      offerNativeLink(target, current);
-    }
+    offerNativeLink(target, current);
   }
   function authChange(value) {
     try { const u = new URL(value, location.href); return u.origin === location.origin && /^\/api\/auth\//.test(u.pathname); } catch { return false; }

@@ -1,6 +1,7 @@
+import { existingAnonymousViewLink } from "../onedrive/office-share"
 import { StorageDriver, FileItem } from "../../internal/driver/base"
 import { sortFileItems } from "../../internal/driver/sort"
-import { Addition } from "./meta"
+import { Addition, onedriveHostMap } from "./meta"
 import { fileToObj } from "./types"
 import {
   accessToken,
@@ -108,7 +109,7 @@ export class OnedriveAPP implements StorageDriver {
     return sortFileItems(items, this.order_by, this.order_direction)
   }
 
-  async get(virtualPath: string, physicalPath: string): Promise<FileItem> {
+  async get(virtualPath: string, physicalPath: string, officeShare = false): Promise<FileItem> {
     const f = await getFile(this, physicalPath)
     const obj = fileToObj(f, "")
     let rawUrl = f["@microsoft.graph.downloadUrl"] || obj.url || ""
@@ -118,6 +119,15 @@ export class OnedriveAPP implements StorageDriver {
         u.host = this.custom_host
         rawUrl = u.toString()
       } catch {}
+    }
+    let officeShareUrl: string | undefined
+    if (officeShare && !obj.isFolder && /\.(xlsx?|xlsm|xlsb|docx?|docm|pptx?|pptm)$/i.test(obj.name) && f.id && f.parentReference?.driveId) {
+      try {
+        const host = (onedriveHostMap[this.region] || onedriveHostMap["global"]).api
+        const url = `${host}/v1.0/drives/${encodeURIComponent(f.parentReference.driveId)}/items/${encodeURIComponent(f.id)}/permissions`
+        const result = await requestApi<{ value?: unknown[] }>(this, url, "GET")
+        officeShareUrl = existingAnonymousViewLink(result.value)
+      } catch { /* Link unavailable: do not change permissions or block regular access. */ }
     }
     return {
       name: obj.name,
@@ -129,6 +139,7 @@ export class OnedriveAPP implements StorageDriver {
       thumb: obj.thumbnail || "",
       raw_url: rawUrl,
       web_url: f.webUrl,
+      office_share_url: officeShareUrl,
     }
   }
 
