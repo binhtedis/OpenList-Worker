@@ -27,6 +27,7 @@ export interface File {
   lastModifiedDateTime?: string
   fileSystemInfo?: FileSystemInfoFacet
   folder?: any
+  webUrl?: string
   "@microsoft.graph.downloadUrl"?: string
   file?: {
     mimeType: string

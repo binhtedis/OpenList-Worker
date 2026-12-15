@@ -128,6 +128,7 @@ export class OnedriveAPP implements StorageDriver {
       type: obj.isFolder ? 1 : 0,
       thumb: obj.thumbnail || "",
       raw_url: rawUrl,
+      web_url: f.webUrl,
     }
   }
 

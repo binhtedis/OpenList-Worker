@@ -1,4 +1,5 @@
 import { Hono } from "hono"
+import { getOfficeWebUrl } from "./office-web"
 import {
   flushPendingDriverState,
   listItems,
@@ -12,7 +13,7 @@ import {
   getDriver,
 } from "../internal/op/storage"
 import { resolveShare } from "../internal/op/share"
-import { resolvePath } from "../internal/model/db"
+import { getDb, resolvePath } from "../internal/model/db"
 import { getUserFromContext } from "./middlewares"
 import {
   can,
@@ -634,6 +635,11 @@ fsRouter.post("/get", async (c) => {
         requestContext,
       )
       const subPath = reqPath.replace(/^\/@s\/[^/]+/, "")
+      const db = await getDb(c.env)
+      const sharePreview = (db.settings || []).find((s: any) => s.key === "share_preview")?.value
+      const nativeOfficeUrl = String(sharePreview ?? "true") === "true"
+        ? getOfficeWebUrl(item)
+        : undefined
       return c.json({
         code: 200,
         message: "success",
@@ -648,6 +654,7 @@ fsRouter.post("/get", async (c) => {
           thumb: (item as any).thumb || "",
           type: item.type ?? 0,
           raw_url: `/api/sd/${shareId}${subPath}`,
+          web_url: nativeOfficeUrl,
           readme: shareRes.share.readme || "",
           header: shareRes.share.header || "",
           provider,
@@ -750,6 +757,7 @@ fsRouter.post("/get", async (c) => {
         thumb: (item as any).thumb || "",
         type: item.type ?? 0,
         raw_url: rawUrlWithSign,
+        web_url: getOfficeWebUrl(item),
         readme: getReadme(meta, reqPath),
         header: getHeader(meta, reqPath),
         provider,
