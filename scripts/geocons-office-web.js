@@ -145,7 +145,14 @@
     const same = current === reqPath || ('/@s' + current) === reqPath;
     if (!same || !ext.test(current)) return;
     if (new URLSearchParams(location.search).get(marker) === '1') {
-      location.replace(target);
+      // Short GEOCONS share URLs render /@s/... in a same-origin iframe.
+      // Navigate the NEW browser tab itself, never the nested frame: Microsoft
+      // sign-in refuses to render in frames. Keep the source folder tab open.
+      try {
+        window.top.location.replace(target);
+      } catch {
+        offerNativeLink(target, current);
+      }
     } else {
       // No asynchronous popup: provide a real link if the browser blocked a tab,
       // or if the Office page was opened directly rather than clicked in a list.
